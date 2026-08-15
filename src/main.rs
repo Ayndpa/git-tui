@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use ratatui::DefaultTerminal;
+use ratatui_image::picker::Picker;
 
 use crate::app::App;
 
@@ -30,15 +31,20 @@ fn main() -> io::Result<()> {
     }
 
     let mut terminal = ratatui::init();
-    let result = run(&mut terminal, target);
+
+    // 直接使用半块字符协议：任何终端都能渲染，且无需向终端发送图形能力
+    // 查询转义序列（from_query_stdio 在非交互/部分终端下会挂死或误判协议）。
+    let picker = Picker::halfblocks();
+
+    let result = run(&mut terminal, target, picker);
     ratatui::restore();
     result
 }
 
-fn run(terminal: &mut DefaultTerminal, target: PathBuf) -> io::Result<()> {
-    let mut app = App::new(target);
+fn run(terminal: &mut DefaultTerminal, target: PathBuf, picker: Picker) -> io::Result<()> {
+    let mut app = App::new(target, picker);
     while app.running {
-        terminal.draw(|frame| ui::draw(frame, &app))?;
+        terminal.draw(|frame| ui::draw(frame, &mut app))?;
         if event::poll(POLL)?
             && let Event::Key(key) = event::read()? {
                 handle_key(&mut app, key);
@@ -52,9 +58,19 @@ fn handle_key(app: &mut App, key: KeyEvent) {
         return;
     }
     match key.code {
-        KeyCode::Char('q') | KeyCode::Esc => app.running = false,
-        KeyCode::Up => app.select_prev(),
-        KeyCode::Down => app.select_next(),
+        KeyCode::Char('q') => app.running = false,
+        KeyCode::Esc => {
+            // 展开态下 Esc 收起文件列表，否则退出
+            if app.expanded.is_some() {
+                app.collapse();
+            } else {
+                app.running = false;
+            }
+        }
+        KeyCode::Up => app.move_up(),
+        KeyCode::Down => app.move_down(),
+        KeyCode::Enter | KeyCode::Right | KeyCode::Char(' ') => app.toggle_expand(),
+        KeyCode::Left => app.collapse(),
         KeyCode::Char('r') => app.reload(),
         _ => {}
     }

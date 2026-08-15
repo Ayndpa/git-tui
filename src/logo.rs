@@ -1,113 +1,61 @@
-use image::{DynamicImage, GenericImageView};
 use std::path::{Path, PathBuf};
 
-/// 预渲染好的 Logo：按目标尺寸缩放后的字符画网格
-#[derive(Debug, Clone)]
+use image::{DynamicImage, GenericImageView, ImageReader, Rgba, RgbaImage};
+use ratatui_image::picker::Picker;
+use ratatui_image::protocol::StatefulProtocol;
+
+/// Logo 渲染区域的合成背景色（与 ui.rs 中 logo 区块背景保持一致）。
+/// halfblocks 协议会丢弃 alpha 通道，透明像素必须先合成到不透明背景上，
+/// 否则会被当作黑色，导致深色图标在黑底上不可见。
+pub const BG_RGB: (u8, u8, u8) = (30, 30, 30);
+
+/// 当前展示的语言 Logo：基于 ratatui-image 的可缩放图像协议状态
 pub struct Logo {
-    rows: Vec<Vec<Cell>>,
-    pub width: usize,
-    pub height: usize,
+    pub protocol: StatefulProtocol,
     pub name: String,
 }
 
-/// 一个半块字符单元。颜色为 None 表示透明（渲染为终端背景色）
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Cell {
-    pub ch: char,
-    pub fg: Option<(u8, u8, u8)>,
-    pub bg: Option<(u8, u8, u8)>,
-}
-
 impl Logo {
-    /// 按目标尺寸（字符网格）渲染一个 PNG。
-    /// 半块字符 ▀▄█ 让每个字符显示 1×2 原始像素。
-    pub fn load(
-        dir: &Path,
-        icon_name: &str,
-        name: &str,
-        target_w: usize,
-        target_h: usize,
-    ) -> Option<Logo> {
+    /// 读取 `<dir>/<icon_name>.png`，用 `picker` 创建可缩放渲染状态。
+    /// 文件不存在或解码失败时返回 None（调用方静默回退）。
+    pub fn load(dir: &Path, icon_name: &str, name: &str, picker: &Picker) -> Option<Logo> {
         let path = logo_path(dir, icon_name)?;
-        let img = image::open(&path).ok()?;
-        Some(Logo::from_image(&img, name, target_w, target_h))
+        let img = ImageReader::open(&path).ok()?.decode().ok()?;
+        let img = flatten_alpha(img);
+        Some(Logo {
+            protocol: picker.new_resize_protocol(img),
+            name: name.to_string(),
+        })
     }
+}
 
-    pub fn from_image(
-        img: &DynamicImage,
-        name: &str,
-        target_w: usize,
-        target_h: usize,
-    ) -> Logo {
-        let (w, h) = img.dimensions();
-        let rgba = img.to_rgba8();
-
-        let target_w = target_w.max(1);
-        let target_h = target_h.max(1);
-
-        // 保持宽高比缩放，网格高优先
-        let scale =
-            ((target_h as f64) / (h as f64)).min((target_w as f64) / (w as f64)).max(0.01);
-        let grid_w = ((w as f64) * scale).round().max(1.0) as usize;
-        let grid_h = ((h as f64) * scale).round().max(1.0) as usize;
-
-        let mut rows = Vec::with_capacity(grid_h);
-        for gy in 0..grid_h {
-            let mut row = Vec::with_capacity(grid_w);
-            for gx in 0..grid_w {
-                let top = sample(&rgba, w, h, gx, gy * 2, grid_w, grid_h);
-                let bottom = sample(&rgba, w, h, gx, gy * 2 + 1, grid_w, grid_h);
-                row.push(combine(top, bottom));
-            }
-            rows.push(row);
+/// 把透明像素合成到 `BG_RGB` 背景上，输出不透明 RGBA。
+fn flatten_alpha(img: DynamicImage) -> DynamicImage {
+    let (w, h) = img.dimensions();
+    let src = img.to_rgba8();
+    let mut out = RgbaImage::from_fn(w, h, |x, y| {
+        let p = src.get_pixel(x, y);
+        if p[3] >= 255 {
+            *p
+        } else {
+            blend(p, BG_RGB)
         }
-
-        Logo { rows, width: grid_w, height: grid_h, name: name.to_string() }
+    });
+    // 确保完全不透明
+    for px in out.pixels_mut() {
+        px[3] = 255;
     }
-
-    pub fn rows(&self) -> &[Vec<Cell>] {
-        &self.rows
-    }
+    DynamicImage::ImageRgba8(out)
 }
 
-/// 把网格坐标映射回原始像素坐标并采样（含 alpha）
-fn sample(
-    img: &image::RgbaImage,
-    w: u32,
-    h: u32,
-    gx: usize,
-    gy: usize,
-    grid_w: usize,
-    grid_h: usize,
-) -> (u8, u8, u8, u8) {
-    let x = if grid_w <= 1 {
-        0
-    } else {
-        (gx as u32 * (w - 1) / (grid_w - 1) as u32).min(w - 1)
-    };
-    let y = if grid_h <= 1 {
-        0
-    } else {
-        (gy as u32 * (h - 1) / (grid_h - 1) as u32).min(h - 1)
-    };
-    let p = img.get_pixel(x, y);
-    (p[0], p[1], p[2], p[3])
-}
-
-/// 决定单个字符及其颜色。
-/// 半块字符：▀ 上半实心（前景色），▄ 下半实心（前景色），█ 上下都实心。
-fn combine(top: (u8, u8, u8, u8), bottom: (u8, u8, u8, u8)) -> Cell {
-    let top_vis = top.3 > 128;
-    let bottom_vis = bottom.3 > 128;
-    let t = (top.0, top.1, top.2);
-    let b = (bottom.0, bottom.1, bottom.2);
-
-    match (top_vis, bottom_vis) {
-        (false, false) => Cell { ch: ' ', fg: None, bg: None },
-        (true, false) => Cell { ch: '▀', fg: Some(t), bg: None },
-        (false, true) => Cell { ch: '▄', fg: Some(b), bg: None },
-        (true, true) => Cell { ch: '█', fg: Some(t), bg: Some(b) },
-    }
+/// 按 alpha 把前景色 `fg` 混合到背景色 `bg` 上
+fn blend(fg: &Rgba<u8>, bg: (u8, u8, u8)) -> Rgba<u8> {
+    let a = fg[3] as u32;
+    let inv = 255 - a;
+    let r = (fg[0] as u32 * a + bg.0 as u32 * inv) / 255;
+    let g = (fg[1] as u32 * a + bg.1 as u32 * inv) / 255;
+    let b = (fg[2] as u32 * a + bg.2 as u32 * inv) / 255;
+    Rgba([r as u8, g as u8, b as u8, 255])
 }
 
 /// 在 `dir` 里找 `<icon>.png`（大小写不敏感）

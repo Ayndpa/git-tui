@@ -1,11 +1,11 @@
 use ratatui::prelude::*;
 use ratatui::widgets::*;
+use ratatui_image::{Resize, StatefulImage};
 
 use crate::app::App;
-use crate::logo::Cell;
+use crate::langs::FileStat;
 
-/// 语言名称 -> 展示用 Logo 名（实际渲染用 Cell）
-pub fn draw(frame: &mut Frame, app: &App) {
+pub fn draw(frame: &mut Frame, app: &mut App) {
     let [header, body, help] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(0),
@@ -42,7 +42,7 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     );
 }
 
-fn draw_body(frame: &mut Frame, area: Rect, app: &App) {
+fn draw_body(frame: &mut Frame, area: Rect, app: &mut App) {
     if let Some(err) = &app.error {
         let lines = vec![
             Line::from(""),
@@ -58,24 +58,35 @@ fn draw_body(frame: &mut Frame, area: Rect, app: &App) {
         return;
     }
 
-    let [langs_area, git_area] = Layout::horizontal([
-        Constraint::Percentage(62),
-        Constraint::Percentage(38),
+    // 顶部一行并排：主语言 Logo + Git 信息；下方为语言组成（可展开文件列表）
+    let [top_area, langs_area] = Layout::vertical([
+        Constraint::Length(11),
+        Constraint::Min(0),
     ])
     .spacing(1)
     .areas(area);
 
-    draw_lang_section(frame, langs_area, app);
+    let [logo_area, git_area] = Layout::horizontal([
+        Constraint::Percentage(30),
+        Constraint::Min(0),
+    ])
+    .spacing(1)
+    .areas(top_area);
+
+    draw_logo_section(frame, logo_area, app);
     draw_git_section(frame, git_area, app);
+    draw_lang_section(frame, langs_area, app);
 }
 
-/// 语言组成面板（GitHub 风格）：每个语言一行，含 Logo、名称、占比条、文件/行数
-fn draw_lang_section(frame: &mut Frame, area: Rect, app: &App) {
+/// 语言组成面板（GitHub 风格）：每个语言一行，含名称、占比条、百分比；
+/// 展开后按行数降序列出该语言的每个文件
+fn draw_lang_section(frame: &mut Frame, area: Rect, app: &mut App) {
     let header = Line::from(Span::styled(
         format!(" 语言组成（{} 个文件，{} 行） ", app.langs.total_files, app.langs.total_lines),
         Style::default().fg(Color::Cyan).bold(),
     ));
 
+    let inner_w = area.width.saturating_sub(2) as usize;
     let mut rows: Vec<Line> = Vec::new();
     for (i, stat) in app.lang_list.iter().enumerate() {
         let pct = if app.langs.total_lines > 0 {
@@ -83,18 +94,21 @@ fn draw_lang_section(frame: &mut Frame, area: Rect, app: &App) {
         } else {
             0.0
         };
-        let selected = i == app.selected;
-        let style = if selected {
+        let expanded_here = app.expanded == Some(i);
+        let selected = i == app.selected && app.expanded.is_none();
+        let style = if selected || expanded_here {
             Style::default().bg(Color::DarkGray)
         } else {
             Style::default()
         };
 
         let mut line = Vec::new();
-        if selected {
+        if expanded_here {
+            line.push(Span::styled("  ▼ ", Style::default().fg(Color::Yellow).bold()));
+        } else if selected {
             line.push(Span::styled("  ▶ ", Style::default().fg(Color::Yellow).bold()));
         } else {
-            line.push(Span::raw("     "));
+            line.push(Span::raw("    "));
         }
         line.push(Span::styled(
             format!("{:<2} ", stat.files),
@@ -114,109 +128,133 @@ fn draw_lang_section(frame: &mut Frame, area: Rect, app: &App) {
             Style::default().fg(Color::Gray),
         ));
         rows.push(Line::from(line).style(style));
+
+        if expanded_here {
+            for f in &stat.file_list {
+                rows.push(file_row(f, inner_w));
+            }
+        }
     }
 
-    // 选中语言的 Logo 显示在面板右侧
-    let [list_area, logo_area] = Layout::horizontal([
-        Constraint::Percentage(70),
-        Constraint::Percentage(30),
-    ])
-    .areas(area);
+    if rows.is_empty() {
+        app.list_state.select(None);
+    } else {
+        let selected_row = match app.expanded {
+            Some(e) if e < app.lang_list.len() => {
+                let n = app.lang_list[e].file_list.len();
+                e + 1 + app.file_cursor.min(n.saturating_sub(1))
+            }
+            _ => app.selected.min(rows.len() - 1),
+        };
+        app.list_state.select(Some(selected_row));
+    }
 
     let list = List::new(rows)
         .block(Block::bordered().title(header))
         .highlight_style(Style::default().bg(Color::DarkGray));
-    frame.render_widget(list, list_area);
-
-    draw_logo(frame, logo_area, app);
+    frame.render_stateful_widget(list, area, &mut app.list_state);
 }
 
-/// 在 logo_area 里渲染当前选中语言的 Logo
-fn draw_logo(frame: &mut Frame, area: Rect, app: &App) {
-    let Some(logo) = &app.logo else {
+/// 展开后的文件行：相对路径 + 右对齐行数
+fn file_row(f: &FileStat, inner_w: usize) -> Line<'static> {
+    const INDENT: &str = "        ";
+    let lines_txt = f.lines.to_string();
+    let path_w = inner_w.saturating_sub(INDENT.chars().count() + lines_txt.len() + 2);
+    let path = truncate_chars(&f.path, path_w);
+    let pad = path_w.saturating_sub(path.chars().count()) + 2;
+    Line::from(vec![
+        Span::raw(INDENT),
+        Span::styled(path, Style::default().fg(Color::Gray)),
+        Span::raw(" ".repeat(pad)),
+        Span::styled(lines_txt, Style::default().fg(Color::DarkGray)),
+    ])
+}
+
+/// 按字符数截断字符串（超长时以 … 结尾）
+fn truncate_chars(s: &str, max: usize) -> String {
+    let count = s.chars().count();
+    if count <= max {
+        return s.to_string();
+    }
+    if max == 0 {
+        return String::new();
+    }
+    let mut out: String = s.chars().take(max - 1).collect();
+    out.push('…');
+    out
+}
+
+/// 顶部 Logo 区域：边框包裹，居中显示当前选中语言的 Logo
+fn draw_logo_section(frame: &mut Frame, area: Rect, app: &mut App) {
+    let title = Line::from(Span::styled(" 主语言 ", Style::default().fg(Color::Cyan).bold()));
+    let bg = Color::Rgb(30, 30, 30);
+    frame.render_widget(
+        Block::bordered()
+            .title(title)
+            .style(Style::default().bg(bg)),
+        area,
+    );
+    let inner = area.inner(Margin { horizontal: 1, vertical: 1 });
+    draw_logo(frame, inner, app);
+}
+
+/// 在给定区域里渲染当前选中语言的 Logo（自适应缩放，名称标注在下方）
+fn draw_logo(frame: &mut Frame, area: Rect, app: &mut App) {
+    let Some(logo) = app.logo.as_mut() else {
         let text = Paragraph::new(Line::from("  (无 Logo)")).style(Style::default().fg(Color::DarkGray));
         frame.render_widget(text, area);
         return;
     };
 
-    let inner = area.inner(Margin { horizontal: 1, vertical: 1 });
-    let max_w = inner.width as usize;
-    let max_h = inner.height as usize;
+    // 给图像留出最后一行显示名称；其余区域交给 StatefulImage 自适应
+    let img_area = if area.height >= 2 {
+        Rect::new(area.x, area.y, area.width, area.height - 1)
+    } else {
+        area
+    };
+    frame.render_stateful_widget(
+        StatefulImage::new().resize(Resize::Fit(None)),
+        img_area,
+        &mut logo.protocol,
+    );
 
-    // 横向居中
-    let logo_w = logo.width.min(max_w);
-    let logo_h = logo.height.min(max_h);
-    let offset_x = (max_w.saturating_sub(logo_w)) / 2;
-    let offset_y = (max_h.saturating_sub(logo_h)) / 2;
-
-    for (dy, row) in logo.rows().iter().take(logo_h).enumerate() {
-        let y = inner.y + offset_y as u16 + dy as u16;
-        if y >= area.bottom() {
-            break;
-        }
-        for (dx, cell) in row.iter().take(logo_w).enumerate() {
-            let x = inner.x + offset_x as u16 + dx as u16;
-            if x >= area.right() {
-                break;
-            }
-            let buf = frame.buffer_mut();
-            let buf_cell = &mut buf[(x, y)];
-            buf_cell.set_symbol(&cell.ch.to_string());
-            if let Some((r, g, b)) = cell.fg {
-                buf_cell.set_fg(Color::Rgb(r, g, b));
-            } else {
-                buf_cell.set_fg(Color::Reset);
-            }
-            if let Some((r, g, b)) = cell.bg {
-                buf_cell.set_bg(Color::Rgb(r, g, b));
-            } else {
-                buf_cell.set_bg(Color::Reset);
-            }
-        }
-    }
-    // 名称标注
     let name = Paragraph::new(Line::from(Span::styled(
         &logo.name,
         Style::default().fg(Color::White).bold(),
     )))
     .alignment(Alignment::Center);
-    if inner.height >= 2 {
-        let name_y = inner.y + offset_y as u16 + logo_h as u16;
-        if name_y < area.bottom() {
-            frame.render_widget(name, Rect::new(inner.x, name_y, inner.width, 1));
-        }
+    if area.height >= 2 {
+        let name_y = area.y + area.height - 1;
+        frame.render_widget(name, Rect::new(area.x, name_y, area.width, 1));
     }
 }
 
 fn draw_git_section(frame: &mut Frame, area: Rect, app: &App) {
     let git = &app.git;
     let mut lines = Vec::new();
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(" 仓库 ", Style::default().fg(Color::Cyan).bold())));
-    lines.push(Line::from(format!("   路径: {}", git.root.as_deref().unwrap_or("-"))));
+    lines.push(Line::from(format!(
+        " 路径: {}",
+        git.root.as_deref().unwrap_or("-")
+    )));
     if let Some(r) = &git.remote {
-        lines.push(Line::from(format!("   远程: {r}")));
+        lines.push(Line::from(format!(" 远程: {r}")));
     }
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(" 当前分支 ", Style::default().fg(Color::Cyan).bold())));
-    let mut branch_line = format!("   {}", git.branch.as_deref().unwrap_or("-"));
+    let mut branch_line = format!(" 分支: {}", git.branch.as_deref().unwrap_or("-"));
     if let Some(s) = &git.status_line {
         branch_line.push_str(s);
     }
     lines.push(Line::from(branch_line));
     if let Some(sha) = &git.short_sha {
-        lines.push(Line::from(format!("   提交: {sha}")));
+        lines.push(Line::from(format!(" 提交: {sha}")));
     }
     if let Some(c) = &git.last_commit {
-        lines.push(Line::from(format!("   信息: {c}")));
+        lines.push(Line::from(format!(" 信息: {c}")));
     }
     if let Some(a) = &git.last_author {
-        lines.push(Line::from(format!("   作者: {a}")));
+        lines.push(Line::from(format!(" 作者: {a}")));
     }
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(" 工作区 ", Style::default().fg(Color::Cyan).bold())));
     lines.push(Line::from(format!(
-        "   未提交: {}   未跟踪: {}",
+        " 未提交: {}   未跟踪: {}",
         git.dirty_count, git.untracked
     )));
 
@@ -252,6 +290,3 @@ fn hex_to_color(hex: &str) -> Color {
         (v & 0xFF) as u8,
     )
 }
-
-#[allow(dead_code)]
-fn _unused(_c: &Cell) {}

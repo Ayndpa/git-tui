@@ -12,6 +12,16 @@ pub struct LangStat {
     pub lines: usize,
     /// GitHub 语言条颜色（CSS 十六进制），无法映射时用灰色
     pub color: String,
+    /// 该语言的文件列表（相对路径 + 行数），按行数降序
+    pub file_list: Vec<FileStat>,
+}
+
+/// 单个文件的统计信息
+#[derive(Debug, Clone)]
+pub struct FileStat {
+    /// 相对仓库扫描根目录的路径（统一使用 `/` 分隔符）
+    pub path: String,
+    pub lines: usize,
 }
 
 /// 扩展名 -> (语言名, 语言图标文件名, GitHub 配色)
@@ -122,13 +132,14 @@ pub fn scan_languages(root: &Path) -> LanguageStats {
     ];
     const SKIP_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "svg", "woff", "woff2", "ttf", "eot", "exe", "dll", "so", "dylib", "o", "a", "lib", "class", "jar", "zip", "gz", "tar", "7z", "rar", "lock"];
 
-    let mut counts: BTreeMap<String, (String, String, usize, usize)> = BTreeMap::new();
+    let mut counts: BTreeMap<String, (String, String, Vec<FileStat>)> = BTreeMap::new();
     let mut total_files = 0usize;
     let mut total_lines = 0usize;
 
     fn walk(
+        root: &Path,
         dir: &Path,
-        counts: &mut BTreeMap<String, (String, String, usize, usize)>,
+        counts: &mut BTreeMap<String, (String, String, Vec<FileStat>)>,
         total_files: &mut usize,
         total_lines: &mut usize,
     ) {
@@ -140,7 +151,7 @@ pub fn scan_languages(root: &Path) -> LanguageStats {
             let file_name = entry.file_name().to_string_lossy().to_lowercase();
             if path.is_dir() {
                 if !SKIP_DIRS.iter().any(|d| file_name == *d) {
-                    walk(&path, counts, total_files, total_lines);
+                    walk(root, &path, counts, total_files, total_lines);
                 }
             } else {
                 let ext = path
@@ -156,26 +167,35 @@ pub fn scan_languages(root: &Path) -> LanguageStats {
                     .unwrap_or(1);
                 let fname = entry.file_name().to_string_lossy().into_owned();
                 let (lang, icon, color) = detect_language(&fname);
+                let rel = path
+                    .strip_prefix(root)
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| fname.clone());
                 let entry = counts
                     .entry(lang.clone())
-                    .or_insert_with(|| (icon, color, 0, 0));
-                entry.2 += 1;
-                entry.3 += lines;
+                    .or_insert_with(|| (icon, color, Vec::new()));
+                entry.2.push(FileStat { path: rel, lines });
                 *total_files += 1;
                 *total_lines += lines;
             }
         }
     }
 
-    walk(root, &mut counts, &mut total_files, &mut total_lines);
+    walk(root, root, &mut counts, &mut total_files, &mut total_lines);
 
     let mut stats: Vec<LangStat> = counts
         .into_iter()
-        .map(|(name, (_icon, color, files, lines))| LangStat {
-            name,
-            files,
-            lines,
-            color,
+        .map(|(name, (_icon, color, mut file_list))| {
+            file_list.sort_by(|a, b| b.lines.cmp(&a.lines).then_with(|| a.path.cmp(&b.path)));
+            let files = file_list.len();
+            let lines = file_list.iter().map(|f| f.lines).sum();
+            LangStat {
+                name,
+                files,
+                lines,
+                color,
+                file_list,
+            }
         })
         .filter(|s| s.files > 0)
         .collect();
@@ -208,6 +228,7 @@ mod tests {
         fs::create_dir_all(dir.join("target")).unwrap();
         fs::create_dir_all(dir.join(".git")).unwrap();
         fs::write(dir.join("src/main.rs"), "fn main() {}\nfn foo() {}\n").unwrap();
+        fs::write(dir.join("src/lib.rs"), "a\nb\nc\nd\ne\n").unwrap();
         fs::write(dir.join("src/app.py"), "print('hi')\n").unwrap();
         fs::write(dir.join("target/x.rs"), "junk\n").unwrap();
         fs::write(dir.join(".git/head"), "junk\n").unwrap();
@@ -215,8 +236,15 @@ mod tests {
         let result = scan_languages(&dir);
         let _ = fs::remove_dir_all(&dir);
 
-        assert_eq!(result.total_files, 2);
-        assert!(result.stats.iter().any(|s| s.name == "Rust" && s.files == 1 && s.lines == 2));
+        assert_eq!(result.total_files, 3);
+        let rust = result.stats.iter().find(|s| s.name == "Rust").unwrap();
+        assert_eq!(rust.files, 2);
+        assert_eq!(rust.lines, 7);
+        // 文件列表按行数降序
+        assert_eq!(rust.file_list[0].path, "src/lib.rs");
+        assert_eq!(rust.file_list[0].lines, 5);
+        assert_eq!(rust.file_list[1].path, "src/main.rs");
+        assert_eq!(rust.file_list[1].lines, 2);
         assert!(result.stats.iter().any(|s| s.name == "Python" && s.files == 1));
         assert!(!result.stats.iter().any(|s| s.name == "Text"));
     }
