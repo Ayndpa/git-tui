@@ -58,7 +58,7 @@ fn draw_body(frame: &mut Frame, area: Rect, app: &mut App) {
         return;
     }
 
-    // 顶部一行并排：主语言 Logo + Git 信息；下方为语言组成（可展开文件列表）
+    // 顶部一行并排：选中语言 Logo + Git 信息；下方为语言组成（可展开文件列表）
     let [top_area, langs_area] = Layout::vertical([
         Constraint::Length(11),
         Constraint::Min(0),
@@ -67,7 +67,8 @@ fn draw_body(frame: &mut Frame, area: Rect, app: &mut App) {
     .areas(area);
 
     let [logo_area, git_area] = Layout::horizontal([
-        Constraint::Percentage(30),
+        // 终端字符格宽高约 1:2，取 2 倍高度使 Logo 面板视觉上接近 1:1
+        Constraint::Length(top_area.height.saturating_mul(2)),
         Constraint::Min(0),
     ])
     .spacing(1)
@@ -186,8 +187,10 @@ fn truncate_chars(s: &str, max: usize) -> String {
 
 /// 顶部 Logo 区域：边框包裹，居中显示当前选中语言的 Logo
 fn draw_logo_section(frame: &mut Frame, area: Rect, app: &mut App) {
-    let title = Line::from(Span::styled(" 主语言 ", Style::default().fg(Color::Cyan).bold()));
-    let bg = Color::Rgb(30, 30, 30);
+    let title = Line::from(Span::styled(" 语言图标 ", Style::default().fg(Color::Cyan).bold()));
+    // 背景跟随终端背景色（与图像透明区合成色一致），视觉上消除背景色块
+    let (r, g, b) = app.bg;
+    let bg = Color::Rgb(r, g, b);
     frame.render_widget(
         Block::bordered()
             .title(title)
@@ -198,10 +201,12 @@ fn draw_logo_section(frame: &mut Frame, area: Rect, app: &mut App) {
     draw_logo(frame, inner, app);
 }
 
-/// 在给定区域里渲染当前选中语言的 Logo（自适应缩放，名称标注在下方）
+/// 在给定区域里渲染当前选中语言的 Logo（自适应缩放并居中，名称标注在下方）
 fn draw_logo(frame: &mut Frame, area: Rect, app: &mut App) {
     let Some(logo) = app.logo.as_mut() else {
-        let text = Paragraph::new(Line::from("  (无 Logo)")).style(Style::default().fg(Color::DarkGray));
+        let text = Paragraph::new(Line::from("(无 Logo)"))
+            .style(Style::default().fg(Color::DarkGray))
+            .alignment(Alignment::Center);
         frame.render_widget(text, area);
         return;
     };
@@ -212,8 +217,20 @@ fn draw_logo(frame: &mut Frame, area: Rect, app: &mut App) {
     } else {
         area
     };
+
+    // StatefulImage 从区域左上角渲染：先算出 Fit 后的编码尺寸，再居中放置
+    let resize = Resize::Fit(None);
+    let size = logo
+        .protocol
+        .size_for(resize.clone(), Size::new(img_area.width, img_area.height));
+    let img_area = Rect {
+        x: img_area.x + (img_area.width.saturating_sub(size.width)) / 2,
+        y: img_area.y + (img_area.height.saturating_sub(size.height)) / 2,
+        width: size.width.min(img_area.width),
+        height: size.height.min(img_area.height),
+    };
     frame.render_stateful_widget(
-        StatefulImage::new().resize(Resize::Fit(None)),
+        StatefulImage::new().resize(resize),
         img_area,
         &mut logo.protocol,
     );

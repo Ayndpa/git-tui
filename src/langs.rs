@@ -6,6 +6,8 @@ use std::path::Path;
 #[derive(Debug, Clone)]
 pub struct LangStat {
     pub name: String,
+    /// 内置图标名（对应 assets/logos 下的 PNG 文件名）
+    pub icon: String,
     /// 文件数
     pub files: usize,
     /// 代码行数（近似，按文件统计）
@@ -185,12 +187,13 @@ pub fn scan_languages(root: &Path) -> LanguageStats {
 
     let mut stats: Vec<LangStat> = counts
         .into_iter()
-        .map(|(name, (_icon, color, mut file_list))| {
+        .map(|(name, (icon, color, mut file_list))| {
             file_list.sort_by(|a, b| b.lines.cmp(&a.lines).then_with(|| a.path.cmp(&b.path)));
             let files = file_list.len();
             let lines = file_list.iter().map(|f| f.lines).sum();
             LangStat {
                 name,
+                icon,
                 files,
                 lines,
                 color,

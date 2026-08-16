@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use ratatui::widgets::ListState;
 use ratatui_image::picker::Picker;
@@ -21,17 +21,20 @@ pub struct App {
     pub file_cursor: usize,
     /// 语言/文件列表的滚动状态
     pub list_state: ListState,
-    /// 当前展示 Logo 的语言图标名
+    /// 当前展示的 Logo
     pub logo: Option<Logo>,
     /// 图像渲染器：决定图形协议与字符格映射
     pub picker: Picker,
+    /// Logo 区块背景色：终端背景色（查询成功）或回退色，
+    /// 与图像透明区域的合成色保持一致，视觉上无背景
+    pub bg: (u8, u8, u8),
     pub running: bool,
     /// 目录解析失败的错误提示
     pub error: Option<String>,
 }
 
 impl App {
-    pub fn new(target: PathBuf, picker: Picker) -> Self {
+    pub fn new(target: PathBuf, picker: Picker, bg: (u8, u8, u8)) -> Self {
         let mut app = App {
             target,
             git: GitInfo::default(),
@@ -43,6 +46,7 @@ impl App {
             list_state: ListState::default(),
             logo: None,
             picker,
+            bg,
             running: true,
             error: None,
         };
@@ -70,20 +74,13 @@ impl App {
         self.load_logo();
     }
 
-    /// 根据当前选中语言加载 Logo（懒加载 + 缓存，失败时静默回退）。
-    /// 从多个候选位置查找 logos 目录：目标仓库内、当前工作目录、
-    /// 可执行文件同级、以及与可执行文件同级的上级（便于开发与发布）。
+    /// 根据当前选中语言加载内置 Logo（失败时静默回退）
     pub fn load_logo(&mut self) {
         let Some(stat) = self.lang_list.get(self.selected) else {
             self.logo = None;
             return;
         };
-        // 图标名在 langs.rs 里与 logos 目录文件名对应
-        let icon_name = icon_for(&stat.name);
-        let logos_dir = find_logos_dir(&self.target);
-        self.logo = logos_dir
-            .as_deref()
-            .and_then(|d| Logo::load(d, icon_name, &stat.name, &self.picker));
+        self.logo = Logo::load(&stat.icon, &stat.name, &self.picker);
     }
 
     pub fn move_down(&mut self) {
@@ -140,65 +137,5 @@ impl App {
 
     pub fn collapse(&mut self) {
         self.expanded = None;
-    }
-}
-
-/// 在多个候选位置查找 logos 目录，返回第一个存在的。
-/// 查找顺序：目标仓库根目录、当前工作目录、可执行文件所在目录。
-fn find_logos_dir(target: &Path) -> Option<PathBuf> {
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("logos")));
-    let candidates: [Option<PathBuf>; 3] = [
-        Some(target.join("logos")),
-        Some(PathBuf::from("logos")),
-        exe_dir,
-    ];
-    candidates.into_iter().flatten().find(|p| p.is_dir())
-}
-
-/// 语言名 -> 图标文件名（与 langs.rs 中的映射保持一致）
-fn icon_for(lang: &str) -> &'static str {
-    match lang {
-        "Rust" => "rust",
-        "Python" => "python",
-        "JavaScript" => "javascript",
-        "TypeScript" => "typescript",
-        "C" => "c",
-        "C++" => "cpp",
-        "C#" => "csharp",
-        "Go" => "go",
-        "Java" => "java",
-        "Kotlin" => "kotlin",
-        "Swift" => "swift",
-        "Scala" => "scala",
-        "Ruby" => "ruby",
-        "PHP" => "php",
-        "Lua" => "lua",
-        "R" => "r",
-        "Dart" => "dart",
-        "Julia" => "julia",
-        "Haskell" => "haskell",
-        "Zig" => "zig",
-        "Shell" => "bash",
-        "PowerShell" => "powershell",
-        "CSS" => "css",
-        "SCSS" => "css",
-        "HTML" => "html",
-        "Vue" => "vue",
-        "Svelte" => "svelte",
-        "Markdown" => "markdown",
-        "SQL" => "sqlite",
-        "SQLite" => "sqlite",
-        "Dockerfile" => "docker",
-        "TOML" => "default",
-        "YAML" => "default",
-        "JSON" => "default",
-        "XML" => "default",
-        "Text" => "default",
-        "Config" => "default",
-        "Lockfile" => "default",
-        "GitIgnore" => "default",
-        _ => "default",
     }
 }
