@@ -23,12 +23,10 @@ const POLL: Duration = Duration::from_millis(100);
 const FALLBACK_BG: (u8, u8, u8) = (30, 30, 30);
 
 fn main() -> io::Result<()> {
+    // 未提供路径参数时，默认分析当前工作目录（将可执行文件加入 PATH 后可直接运行）
     let target = match std::env::args().nth(1) {
         Some(p) => PathBuf::from(p),
-        None => {
-            eprintln!("用法: git-tui <仓库路径>\n示例: git-tui E:\\Codes\\Rust\\git-tui");
-            std::process::exit(2);
-        }
+        None => std::env::current_dir()?,
     };
     if !target.exists() {
         eprintln!("路径不存在: {}", target.display());

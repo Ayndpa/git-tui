@@ -20,12 +20,17 @@
 # 直接运行（查看指定路径的仓库）
 cargo run --release -- E:\path\to\repo
 
+# 不带参数时，默认分析当前工作目录
+cargo run --release
+
 # 构建
 cargo build --release
 
 # 体积优化的构建（opt-level=z + LTO + strip）
 .\build-min-size.ps1
 ```
+
+将构建产物所在目录加入 `PATH` 环境变量后，在任意仓库目录下直接运行 `git-tui` 即可分析当前目录。
 
 ## 按键操作
 
